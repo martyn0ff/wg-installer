@@ -83,6 +83,18 @@ detect_wan_if() {
     ip -6 route show default 2>/dev/null | awk '{print $5; exit}'
 }
 
+detect_wg_addr() {
+  local addr=""
+  addr="$(ip -4 -o addr show dev "${WG_IF}" 2>/dev/null | awk '{print $4}' | paste -sd, - || true)"
+  if [[ -z "${addr}" && -f "${META_FILE}" ]]; then
+    addr="$(awk -F= '/^ADDRESS=/{gsub(/"/,"",$2); print $2}' "${META_FILE}" || true)"
+  fi
+  if [[ -z "${addr}" && -f "${WG_CONF}" ]]; then
+    addr="$(awk -F= '/^Address[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "${WG_CONF}" || true)"
+  fi
+  echo "${addr:-none}"
+}
+
 detect_wg_backend() {
   if [[ -d /sys/module/wireguard ]] || modprobe -n wireguard >/dev/null 2>&1; then
     echo "kernel"
@@ -413,7 +425,9 @@ action_remove_peer() {
 }
 
 action_list_peers() {
-  echo -e "${CYAN}=== Peers (${WG_IF}) ===${NC}"
+  echo -e "${CYAN}=== Peers (${WG_IF}) — Local WG IP: $(detect_wg_addr) ===${NC}"
+  printf "  %-16s %-15s %-18s %-12s %-12s %-12s %s\n" \
+    "PEER" "WG IP" "ENDPOINT" "HANDSHAKE" "RX" "TX" "KEY"
   local found=0
   if [[ -d "${PEERS_DIR}" ]]; then
     for pf in "${PEERS_DIR}"/*.peer; do
@@ -422,7 +436,7 @@ action_list_peers() {
       local NAME="" IP="" PUBKEY=""
       # shellcheck disable=SC1090
       source "${pf}"
-      local hs="never" rx="0" tx="0" ep="(none)"
+      local hs="never" rx="0.00 MiB" tx="0.00 MiB" ep="(none)"
       if command -v wg >/dev/null 2>&1 && ip link show "${WG_IF}" >/dev/null 2>&1; then
         local dump_line
         dump_line="$(wg show "${WG_IF}" dump 2>/dev/null | awk -F'\t' -v pk="${PUBKEY}" 'NR>1 && $1==pk {print $3"\t"$5"\t"$6"\t"$7; exit}')"
@@ -436,7 +450,7 @@ action_list_peers() {
           tx="$(awk -v b="${tx_b:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
         fi
       fi
-      printf "  %-16s %-15s %-18s %-12s RX %-9s TX %-9s %s\n" \
+      printf "  %-16s %-15s %-18s %-12s %-12s %-12s %s\n" \
         "${NAME}" "${IP}" "${ep}" "${hs}" "${rx}" "${tx}" "${PUBKEY:0:12}..."
     done
   fi
@@ -452,8 +466,8 @@ action_list_peers() {
         local rx_m tx_m
         rx_m="$(awk -v b="${rx:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
         tx_m="$(awk -v b="${tx:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
-        printf "  %-16s %-15s %-18s %-12s RX %-9s TX %-9s\n" \
-          "${pubkey:0:12}..." "${allowed_ips}" "${endpoint}" "${hs}" "${rx_m}" "${tx_m}"
+        printf "  %-16s %-15s %-18s %-12s %-12s %-12s %s\n" \
+          "server" "${allowed_ips}" "${endpoint}" "${hs}" "${rx_m}" "${tx_m}" "${pubkey:0:12}..."
       done < <(wg show "${WG_IF}" dump 2>/dev/null | tail -n +2 || true)
     fi
   fi
@@ -515,8 +529,8 @@ action_test_connection() {
   fi
 
   local local_ip
-  local_ip="$(ip -4 -o addr show dev "${WG_IF}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
-  echo -e "Local WG IP : ${BOLD}${local_ip:-none}${NC}"
+  local_ip="$(detect_wg_addr)"
+  echo -e "Local WG IP : ${BOLD}${local_ip}${NC}"
 
   local now peer_count=0
   now="$(date +%s)"
@@ -588,7 +602,7 @@ action_test_connection() {
 
 draw_menu() {
   clear
-  local active enabled rst role pub="none" ip4 ip6 wan backend fw fwd
+  local active enabled rst role pub="none" ip4 ip6 wg_ip wan backend fw fwd
   active="$(is_active)"
   enabled="$(is_enabled)"
   rst="$(has_restart_on_fail)"
@@ -596,6 +610,7 @@ draw_menu() {
   [[ -f "${WG_DIR}/${WG_IF}.pub" ]] && pub="$(cat "${WG_DIR}/${WG_IF}.pub")"
   ip4="$(detect_public_ip || true)"
   ip6="$(detect_public_ipv6 || true)"
+  wg_ip="$(detect_wg_addr)"
   wan="$(detect_wan_if || true)"
   backend="$(detect_wg_backend)"
   fw="$(detect_firewall)"
@@ -605,6 +620,7 @@ draw_menu() {
   echo -e "     ${BOLD}WireGuard Manager (wg-ui)${NC} [${WG_IF}] (${backend})"
   echo -e "${CYAN}======================================================${NC}"
   echo -e " Role       : ${BOLD}${role}${NC}   | WAN: ${wan:-none} | fwd4: ${fwd}"
+  echo -e " WG IP      : ${BOLD}${wg_ip}${NC}"
   echo -e " Public IP  : ${ip4:-unknown}${ip6:+ / ${ip6}} | FW: ${fw}"
   echo -e " Service    : ${active} | Boot: ${enabled} | Restart: ${rst}"
   echo -e " Public Key : ${pub}"
