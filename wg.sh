@@ -412,6 +412,55 @@ action_remove_peer() {
   pause
 }
 
+action_list_peers() {
+  echo -e "${CYAN}=== Peers (${WG_IF}) ===${NC}"
+  local found=0
+  if [[ -d "${PEERS_DIR}" ]]; then
+    for pf in "${PEERS_DIR}"/*.peer; do
+      [[ -e "${pf}" ]] || continue
+      found=1
+      local NAME="" IP="" PUBKEY=""
+      # shellcheck disable=SC1090
+      source "${pf}"
+      local hs="never" rx="0" tx="0" ep="(none)"
+      if command -v wg >/dev/null 2>&1 && ip link show "${WG_IF}" >/dev/null 2>&1; then
+        local dump_line
+        dump_line="$(wg show "${WG_IF}" dump 2>/dev/null | awk -F'\t' -v pk="${PUBKEY}" 'NR>1 && $1==pk {print $3"\t"$5"\t"$6"\t"$7; exit}')"
+        if [[ -n "${dump_line}" ]]; then
+          IFS=$'\t' read -r ep hs_epoch rx_b tx_b <<< "${dump_line}"
+          [[ -z "${ep}" || "${ep}" == "(none)" ]] && ep="(none)"
+          if [[ "${hs_epoch:-0}" -gt 0 ]]; then
+            hs="$(( $(date +%s) - hs_epoch ))s ago"
+          fi
+          rx="$(awk -v b="${rx_b:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
+          tx="$(awk -v b="${tx_b:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
+        fi
+      fi
+      printf "  %-16s %-15s %-18s %-12s RX %-9s TX %-9s %s\n" \
+        "${NAME}" "${IP}" "${ep}" "${hs}" "${rx}" "${tx}" "${PUBKEY:0:12}..."
+    done
+  fi
+  if [[ "${found}" -eq 0 ]]; then
+    if command -v wg >/dev/null 2>&1 && ip link show "${WG_IF}" >/dev/null 2>&1; then
+      local now
+      now="$(date +%s)"
+      while IFS=$'\t' read -r pubkey _ endpoint allowed_ips handshake rx tx _; do
+        [[ -z "${pubkey}" ]] && continue
+        found=1
+        local hs="never"
+        [[ "${handshake:-0}" -gt 0 ]] && hs="$((now - handshake))s ago"
+        local rx_m tx_m
+        rx_m="$(awk -v b="${rx:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
+        tx_m="$(awk -v b="${tx:-0}" 'BEGIN { printf "%.2f MiB", b/1048576 }')"
+        printf "  %-16s %-15s %-18s %-12s RX %-9s TX %-9s\n" \
+          "${pubkey:0:12}..." "${allowed_ips}" "${endpoint}" "${hs}" "${rx_m}" "${tx_m}"
+      done < <(wg show "${WG_IF}" dump 2>/dev/null | tail -n +2 || true)
+    fi
+  fi
+  [[ "${found}" -eq 0 ]] && echo -e "${YELLOW}No peers configured.${NC}"
+  pause
+}
+
 action_toggle_autostart() {
   if [[ "$(is_enabled)" == "enabled" ]]; then
     systemctl disable "wg-quick@${WG_IF}"
@@ -571,6 +620,7 @@ draw_menu() {
   echo -e "  9. Toggle Restart on Failure (systemd)"
   echo -e " 10. Delete / Uninstall WireGuard (${WG_IF})"
   echo -e " 11. Test Connection (handshake, ping, MTU)"
+  echo -e " 12. List Peers"
   echo -e "  0. Exit"
   echo -e "${CYAN}======================================================${NC}"
 }
@@ -579,7 +629,7 @@ main() {
   require_root
   while true; do
     draw_menu
-    read -rp "Select an option [0-11]: " choice
+    read -rp "Select an option [0-12]: " choice
     case "${choice}" in
       1) action_install_server ;;
       2) action_install_client ;;
@@ -592,6 +642,7 @@ main() {
       9) action_toggle_restart_on_fail ;;
       10) action_delete_all ;;
       11) action_test_connection ;;
+      12) action_list_peers ;;
       0) exit 0 ;;
       *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
